@@ -1,0 +1,70 @@
+name: iOS
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find project
+        run: |
+          if [ -z "$(find . -name font.tres)" ]; then
+            zipfile=$(find . -name 'sova_godot*.zip' | head -n1)
+            if [ -n "$zipfile" ]; then unzip -oq "$zipfile" -d unpacked; fi
+          fi
+          marker=$(find . -name font.tres | head -n1)
+          if [ -z "$marker" ]; then
+            echo "Game files not found. Upload all files from the sova folder."
+            exit 1
+          fi
+          echo "GAME=$(dirname "$marker")" >> "$GITHUB_ENV"
+      - name: Download Godot
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/4.8-stable
+          curl -fL -o "$RUNNER_TEMP/godot.zip" $base/Godot_v4.8-stable_macos.arm64.zip
+          curl -fL -o "$RUNNER_TEMP/templates.tpz" $base/Godot_v4.8-stable_export_templates.tpz
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          unzip -q "$RUNNER_TEMP/templates.tpz" -d "$RUNNER_TEMP/tpl"
+          dir="$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          mkdir -p "$dir"
+          mv "$RUNNER_TEMP"/tpl/templates/* "$dir"/
+      - name: Export Xcode project
+        run: |
+          cd "$GAME"
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="iOS"
+          platform="iOS"
+          runnable=true
+          export_filter="all_resources"
+          include_filter="*.json"
+          exclude_filter=""
+          export_path="build/sova.ipa"
+
+          [preset.0.options]
+          application/app_store_team_id="ABCDE12345"
+          application/bundle_identifier="ru.sovashifry.game"
+          application/export_project_only=true
+          application/short_version="0.6"
+          application/version="6"
+          architectures/arm64=true
+          EOF
+          godot="$RUNNER_TEMP/godot/Godot.app/Contents/MacOS/Godot"
+          rm -rf .godot build
+          mkdir build
+          touch build/.gdignore
+          "$godot" --headless --path . --import
+          "$godot" --headless --path . --export-release iOS build/sova.ipa
+      - name: Build IPA
+        run: |
+          cd "$GAME"
+          xcodebuild -project build/sova.xcodeproj -scheme sova -configuration Release \
+            -sdk iphoneos -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qr "$GITHUB_WORKSPACE/sova.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sova-ipa
+          path: sova.ipa
